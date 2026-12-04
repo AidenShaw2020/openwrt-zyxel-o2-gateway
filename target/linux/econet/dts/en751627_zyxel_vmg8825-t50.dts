@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+/dts-v1/;
+
+#include "en751627.dtsi"
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
+#include <dt-bindings/phy/phy.h>
+
+/ {
+	model = "Zyxel VMG8825-T50K";
+	compatible = "zyxel,vmg8825-t50k", "econet,en751627";
+
+	aliases {
+		serial0 = &uart;
+	};
+
+	/*
+	 * 512MB fisici, ma dichiarare tutto blocca il kernel al confine MMIO
+	 * PCIe0 (0x20000000). Lo stock vedeva ~432MB usabili. Usiamo 0x1b000000.
+	 */
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x1b000000>;
+	};
+
+	chosen {
+		stdout-path = "serial0:115200n8";
+		/* overlay persistente UBI sulla partizione vendor "misc" */
+		bootargs = "ubi.mtd=misc";
+	};
+
+	/* PHY USB (da en751627_zyxel_o2-gateway-usb-probe.dts) */
+	usb_phy: phy@1fa80000 {
+		compatible = "econet,en7528-usb-phy", "syscon";
+		reg = <0x1fa80000 0x2000>;
+		#phy-cells = <1>;
+		status = "okay";
+	};
+
+	/* Switch integrato EN751627 (4 LAN + WAN), identico all'O2 (stesso SoC) */
+	switch@1fb58000 {
+		compatible = "econet,en751627-switch";
+		reg = <0x1fb58000 0x8000>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 { reg = <0>; label = "lan4"; phy-mode = "internal"; };
+			port@1 { reg = <1>; label = "lan3"; phy-mode = "internal"; };
+			port@2 { reg = <2>; label = "lan2"; phy-mode = "internal"; };
+			port@3 { reg = <3>; label = "lan1"; phy-mode = "internal"; };
+			port@4 { reg = <4>; label = "wan";  phy-mode = "internal"; };
+
+			port@6 {
+				reg = <6>;
+				ethernet = <&gmac0>;
+				phy-mode = "internal";
+				fixed-link {
+					speed = <1000>;
+					full-duplex;
+					pause;
+				};
+			};
+		};
+	};
+};
+
+&gpio0 { status = "okay"; };
+&gpio1 { status = "okay"; };
+
+&ethernet {
+	reg = <0x1fb50000 0x8000>;
+	status = "okay";
+};
+
+&gmac0 {
+	nvmem-cells = <&macaddr_bootloader_ff48 0>;
+	nvmem-cell-names = "mac-address";
+};
+
+&usb {
+	compatible = "econet,en7528-xhci", "mediatek,mt8173-xhci", "mediatek,mtk-xhci";
+	phys = <&usb_phy PHY_TYPE_USB2>, <&usb_phy PHY_TYPE_USB3>;
+	phy-names = "usb2-phy", "usb3-phy";
+	status = "okay";
+};
+
+/* SNFI/DMA non compilabile su ECONET: controller manuale come EN751221/O2 */
+&spi_ctrl {
+	compatible = "airoha,en7523-spi";
+	reg = <0x1fa10000 0x140>;
+	/delete-property/ clocks;
+	/delete-property/ clock-names;
+	status = "okay";
+};
+
+&nand {
+	status = "okay";
+	econet,bmt;
+
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		partition@0 {
+			label = "bootloader";
+			reg = <0x00000000 0x00040000>;
+			read-only;
+
+			nvmem-layout {
+				compatible = "fixed-layout";
+				#address-cells = <1>;
+				#size-cells = <1>;
+
+				macaddr_bootloader_ff48: macaddr@ff48 {
+					compatible = "mac-base";
+					reg = <0xff48 0x6>;
+					#nvmem-cell-cells = <1>;
+				};
+			};
+		};
+
+		partition@40000 {
+			label = "romfile";
+			reg = <0x00040000 0x00040000>;
+			read-only;
+		};
+
+		partition@80000 {
+			label = "tclinux";
+			reg = <0x00080000 0x03800000>;
+			econet,enable-remap;
+		};
+
+		partition@480000 {
+			label = "rootfs";
+			reg = <0x00480000 0x03400000>;
+			linux,rootfs;
+		};
+
+		partition@3880000 {
+			label = "tclinux_slave";
+			reg = <0x03880000 0x03600000>;
+			econet,enable-remap;
+		};
+
+		partition@6e80000 {
+			label = "wwan";
+			reg = <0x06e80000 0x00100000>;
+		};
+
+		partition@6f80000 {
+			label = "data";
+			reg = <0x06f80000 0x00400000>;
+		};
+
+		partition@7380000 {
+			label = "rom-d";
+			reg = <0x07380000 0x00100000>;
+		};
+
+		partition@7480000 {
+			label = "misc";
+			reg = <0x07480000 0x07600000>;
+		};
+
+		factory: partition@ea80000 {
+			label = "reservearea";
+			reg = <0x0ea80000 0x000c0000>;
+			read-only;
+		};
+	};
+};
+
+/*
+ * WiFi: dual MT7615. Le EEPROM di calibrazione stanno in reservearea a
+ * 0x60000 (radio 0) e 0x80000 (radio 1) - verificato dalla firma 0x7615.
+ * MAC derivati dal MAC base del bootloader (base+1, base+2): univoci e stabili.
+ */
+&pcie0 { status = "okay"; };
+&slot0 {
+	status = "okay";
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0x0000 0 0 0 0>;
+		mediatek,mtd-eeprom = <&factory 0x60000>;
+		nvmem-cells = <&macaddr_bootloader_ff48 1>;
+		nvmem-cell-names = "mac-address";
+	};
+};
+
+&pcie1 { status = "okay"; };
+&slot1 {
+	status = "okay";
+	wifi@0,0 {
+		compatible = "mediatek,mt76";
+		reg = <0x0000 0 0 0 0>;
+		mediatek,mtd-eeprom = <&factory 0x80000>;
+		nvmem-cells = <&macaddr_bootloader_ff48 2>;
+		nvmem-cell-names = "mac-address";
+	};
+};
